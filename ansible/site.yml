@@ -184,12 +184,6 @@
 
   handlers:
     - name: Vérifier et recharger Nginx
-      ansible.builtin.command:
-        cmd: nginx -t
-      changed_when: false
-      notify: Recharger Nginx
-
-    - name: Recharger Nginx
-      ansible.builtin.service:
-        name: nginx
-        state: reloaded
+      ansible.builtin.shell:
+        cmd: nginx -t && systemctl reload nginx
+      changed_when: true

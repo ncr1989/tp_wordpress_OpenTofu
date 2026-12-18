@@ -23,7 +23,7 @@ resource "opennebula_virtual_machine" "web" {
   cpu         = 1
   description = "web vm"
   vcpu        = 1
-  memory      = 1024
+  memory = 2048
 
   disk {
     disk_label = "systeme"
