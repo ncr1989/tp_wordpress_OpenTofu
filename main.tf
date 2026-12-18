@@ -19,8 +19,7 @@ data "opennebula_virtual_network" "lab" {
 }
 
 resource "opennebula_virtual_machine" "web" {
-  count       = var.nombre
-  name        = format("web-%02d", count.index + 1)
+  name        = "web-01"
   cpu         = 1
   description = "web vm"
   vcpu        = 1
