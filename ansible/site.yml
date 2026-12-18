@@ -1,0 +1,195 @@
+---
+- name: Installer et configurer WordPress
+  hosts: web
+  become: true
+
+  vars:
+    # Identifiants de la base de données
+    db_name: wordpress
+    db_user: debian
+    db_password: secret
+
+    # Identifiants WordPress
+    wp_title: "Mon site WordPress"
+    wp_admin_user: debian
+    wp_admin_password: secret
+    wp_admin_email: admin@example.local
+
+    # Configuration du site
+    wp_path: /var/www/wordpress
+    wp_url: "http://{{ ansible_host }}"
+
+  tasks:
+    - name: Mettre à jour le cache APT
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Installer Nginx, MariaDB, PHP et les dépendances
+      ansible.builtin.apt:
+        name:
+          - nginx
+          - mariadb-server
+          - php8.4-fpm
+          - php8.4-mysql
+          - php8.4-curl
+          - php8.4-gd
+          - php8.4-mbstring
+          - php8.4-xml
+          - php8.4-zip
+          - php8.4-intl
+          - php8.4-cli
+          - python3-pymysql
+          - curl
+          - less
+        state: present
+
+    - name: Démarrer et activer les services
+      ansible.builtin.service:
+        name: "{{ item }}"
+        state: started
+        enabled: true
+      loop:
+        - nginx
+        - mariadb
+        - php8.4-fpm
+
+    - name: Créer la base de données WordPress
+      community.mysql.mysql_db:
+        name: "{{ db_name }}"
+        state: present
+        login_unix_socket: /run/mysqld/mysqld.sock
+
+    - name: Créer l'utilisateur de la base de données
+      community.mysql.mysql_user:
+        name: "{{ db_user }}"
+        password: "{{ db_password }}"
+        priv: "{{ db_name }}.*:ALL"
+        host: localhost
+        state: present
+        login_unix_socket: /run/mysqld/mysqld.sock
+
+    - name: Créer le répertoire WordPress
+      ansible.builtin.file:
+        path: "{{ wp_path }}"
+        state: directory
+        owner: www-data
+        group: www-data
+        mode: "0755"
+
+    - name: Télécharger WP-CLI
+      ansible.builtin.get_url:
+        url: https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar
+        dest: /usr/local/bin/wp
+        mode: "0755"
+
+    - name: Télécharger les fichiers WordPress
+      become_user: www-data
+      ansible.builtin.command:
+        cmd: wp core download --path={{ wp_path }}
+        creates: "{{ wp_path }}/wp-includes/version.php"
+
+    - name: Créer le fichier de configuration WordPress
+      become_user: www-data
+      ansible.builtin.command:
+        cmd: >
+          wp config create
+          --path={{ wp_path }}
+          --dbname={{ db_name }}
+          --dbuser={{ db_user }}
+          --dbpass={{ db_password }}
+          --dbhost=localhost
+          --dbcharset=utf8mb4
+        creates: "{{ wp_path }}/wp-config.php"
+
+    - name: Vérifier si WordPress est déjà installé
+      become_user: www-data
+      ansible.builtin.command:
+        cmd: wp core is-installed --path={{ wp_path }}
+      register: wp_installed
+      changed_when: false
+      failed_when: false
+
+    - name: Installer WordPress
+      become_user: www-data
+      ansible.builtin.command:
+        cmd: >
+          wp core install
+          --path={{ wp_path }}
+          --url={{ wp_url }}
+          --title="{{ wp_title }}"
+          --admin_user={{ wp_admin_user }}
+          --admin_password={{ wp_admin_password }}
+          --admin_email={{ wp_admin_email }}
+          --skip-email
+      when: wp_installed.rc != 0
+
+    - name: Rechercher le socket PHP-FPM
+      ansible.builtin.shell:
+        cmd: find /run/php -maxdepth 1 -type s -name 'php*-fpm.sock' -print -quit
+      register: php_socket
+      changed_when: false
+
+    - name: Vérifier que le socket PHP-FPM existe
+      ansible.builtin.assert:
+        that:
+          - php_socket.stdout | length > 0
+        fail_msg: "Aucun socket PHP-FPM trouvé dans /run/php"
+
+    - name: Configurer le site Nginx
+      ansible.builtin.copy:
+        dest: /etc/nginx/sites-available/wordpress
+        mode: "0644"
+        content: |
+          server {
+              listen 80;
+              server_name _;
+              root {{ wp_path }};
+              index index.php index.html;
+
+              location / {
+                  try_files $uri $uri/ /index.php?$args;
+              }
+
+              location ~ \.php$ {
+                  include snippets/fastcgi-php.conf;
+                  fastcgi_pass unix:{{ php_socket.stdout }};
+              }
+
+              location ~ /\.ht {
+                  deny all;
+              }
+          }
+      notify: Vérifier et recharger Nginx
+
+    - name: Activer le site WordPress
+      ansible.builtin.file:
+        src: /etc/nginx/sites-available/wordpress
+        dest: /etc/nginx/sites-enabled/wordpress
+        state: link
+      notify: Vérifier et recharger Nginx
+
+    - name: Désactiver le site Nginx par défaut
+      ansible.builtin.file:
+        path: /etc/nginx/sites-enabled/default
+        state: absent
+      notify: Vérifier et recharger Nginx
+
+    - name: Vérifier les permissions WordPress
+      ansible.builtin.file:
+        path: "{{ wp_path }}"
+        owner: www-data
+        group: www-data
+        recurse: true
+
+  handlers:
+    - name: Vérifier et recharger Nginx
+      ansible.builtin.command:
+        cmd: nginx -t
+      changed_when: false
+      notify: Recharger Nginx
+
+    - name: Recharger Nginx
+      ansible.builtin.service:
+        name: nginx
+        state: reloaded
